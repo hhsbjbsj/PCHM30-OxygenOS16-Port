@@ -581,6 +581,10 @@ chmod 0644 "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc "$
            "$SYSEXT_DIR/lib64/vendor.pchm30.hardware.biometrics.fingerprint@2.1.so" \
            "$SYSEXT_DIR/etc/vintf/manifest/pchm30-fingerprint-bridge.xml"
 chmod 0755 "$SYSEXT_DIR/bin/hw/pchm30-fingerprint-bridge"
+# Guard against Windows CRLF in copied init/fstab/xml assets (CRLF in fstab.qcom breaks fs_mgr mount_all!)
+sed -i 's/\r$//' "$SYS_DIR/etc/init/"pchm30-*.rc "$SYSEXT_DIR/etc/init/"pchm30-*.rc \
+  "$SYSEXT_DIR/etc/pchm30/fstab.qcom" "$SYSEXT_DIR/etc/pchm30/"*.xml \
+  "$SYSEXT_DIR/etc/vintf/manifest/pchm30-fingerprint-bridge.xml" 2>/dev/null || true
 
 # Strip optical/ultrasonic under-display fingerprint features so OxygenOS 16 uses PCHM30 rear capacitive fingerprint
 for fp_xml in "$WORK/merged"/my_product/etc/permissions/*.xml "$WORK/merged"/my_product/etc/extension/*.xml; do
