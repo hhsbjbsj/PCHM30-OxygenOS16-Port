@@ -534,7 +534,8 @@ for nbrc in "$SYS_DIR/etc/init"/netbpfload*.rc "$SYSEXT_DIR/etc/init"/netbpfload
   fi
 done
 
-# 6.6 Disable incompatible Android 17 AIDL GNSS client loc_sys_service (PCHM30 vendor uses HIDL gnss@2.1 / ILocHidlGnss)
+# 6.6 Disable incompatible Android 16/17 AIDL GNSS client loc_sys_service (PCHM30 vendor uses HIDL gnss@2.1 / ILocHidlGnss)
+#     and crashing minidumpreader (service readdump)
 LOC_RC="$SYSEXT_DIR/etc/init/loc_sys_service.rc"
 if [ -f "$LOC_RC" ]; then
   python3 - "$LOC_RC" <<'PY'
@@ -568,6 +569,78 @@ for l in lines:
 p.write_text("\n".join(out) + "\n", encoding="utf-8")
 print("  [PASS] Disabled AIDL loc_sys_service in system_ext/etc/init/loc_sys_service.rc")
 PY
+fi
+
+DBG_RC="$SYSEXT_DIR/etc/init/init.oplus.debug.rc"
+if [ -f "$DBG_RC" ]; then
+  python3 - "$DBG_RC" <<'PY'
+import sys
+from pathlib import Path
+p = Path(sys.argv[1])
+lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+out = []
+in_svc = False
+for l in lines:
+    s = l.strip()
+    if s.startswith("service readdump "):
+        in_svc = True
+        out.append(l)
+        out.append("    disabled")
+        continue
+    if in_svc and (not l.startswith(" ") and not l.startswith("\t") and s != ""):
+        in_svc = False
+    if in_svc and s == "disabled":
+        continue
+    if s == "start readdump":
+        out.append("    # [PCHM30-DISABLED] " + s)
+        continue
+    out.append(l)
+p.write_text("\n".join(out) + "\n", encoding="utf-8")
+print("  [PASS] Disabled minidumpreader (service readdump) in init.oplus.debug.rc")
+PY
+fi
+
+# 6.6b Inject 32-bit native vendor HAL compatibility layer if donor is 64-bit-only (OnePlus 12 CPH2583)
+#      Keeps donor's untouched 64-bit com.android.runtime.apex intact while providing standalone 32-bit
+#      /system/bin/linker, /system/lib/bootstrap/*, /system/lib/*, /system_ext/lib/*, and patching
+#      /linkerconfig/ld.config.txt with :/system/${LIB}/bootstrap fallback for 32-bit frozen A11 vendor HALs
+#      (android.hardware.audio.service, camera.provider@2.4-service, media.omx@1.0-service, cas@1.2-service).
+if [ ! -e "$SYS_DIR/bin/linker" ] && [ -n "${ARM32_COMPAT_DIR:-}" ] && [ -d "${ARM32_COMPAT_DIR}" ]; then
+  echo "=== Injecting 32-bit vendor HAL compatibility layer from ${ARM32_COMPAT_DIR} ==="
+  cp -f "$ARM32_COMPAT_DIR/bin/linker" "$SYS_DIR/bin/linker"
+  chmod 0755 "$SYS_DIR/bin/linker"
+  chown 0:2000 "$SYS_DIR/bin/linker" 2>/dev/null || true
+  ln -sf linker "$SYS_DIR/bin/linker_asan"
+  mkdir -p "$SYS_DIR/lib/bootstrap" "$SYSEXT_DIR/lib" "$PROD_DIR/lib" "$SYSEXT_DIR/bin"
+  cp -a "$ARM32_COMPAT_DIR/lib/." "$SYS_DIR/lib/"
+  [ -d "$ARM32_COMPAT_DIR/system_ext_lib" ] && cp -a "$ARM32_COMPAT_DIR/system_ext_lib/." "$SYSEXT_DIR/lib/"
+  [ -d "$ARM32_COMPAT_DIR/product_lib" ] && cp -a "$ARM32_COMPAT_DIR/product_lib/." "$PROD_DIR/lib/"
+  cat > "$SYSEXT_DIR/bin/pchm30-linker32.sh" <<'EOF_L32_SH'
+#!/system/bin/sh
+for f in /linkerconfig/ld.config.txt /linkerconfig/default/ld.config.txt /linkerconfig/bootstrap/ld.config.txt /linkerconfig/*/ld.config.txt; do
+    [ -f "$f" ] || continue
+    grep -q '/system/${LIB}/bootstrap' "$f" && continue
+    sed -i \
+        -e 's|/apex/com\.android\.runtime/${LIB}/bionic|/apex/com.android.runtime/${LIB}/bionic:/system/${LIB}/bootstrap|g' \
+        -e 's|/apex/com\.android\.runtime/${LIB}:|/apex/com.android.runtime/${LIB}:/system/${LIB}/bootstrap:|g' \
+        -e 's|/apex/com\.android\.runtime/${LIB}$|/apex/com.android.runtime/${LIB}:/system/${LIB}/bootstrap|g' \
+        "$f"
+done
+exit 0
+EOF_L32_SH
+  chmod 0755 "$SYSEXT_DIR/bin/pchm30-linker32.sh"
+  cat > "$SYSEXT_DIR/etc/init/pchm30-linker32.rc" <<'EOF_L32_RC'
+on post-fs
+    exec - root root -- /system/bin/sh /system_ext/bin/pchm30-linker32.sh
+
+on post-fs-data
+    exec - root root -- /system/bin/sh /system_ext/bin/pchm30-linker32.sh
+
+on property:apexd.status=ready
+    exec - root root -- /system/bin/sh /system_ext/bin/pchm30-linker32.sh
+EOF_L32_RC
+  chmod 0644 "$SYSEXT_DIR/etc/init/pchm30-linker32.rc"
+  echo "  [PASS] Installed standalone 32-bit vendor HAL linker & pchm30-linker32.rc"
 fi
 
 # 6.7 PCHM30 init scripts, rear fingerprint bridge, QCRIL audio bridge, and audio XMLs
@@ -759,9 +832,106 @@ tmp_jar.replace(jar_path)
 jar_path.chmod(0o644)
 print(f"  [PASS] Patched oplus-services.jar ({total_patched} patches applied)")
 PY
+  zipalign -f 4 "$SYS_DIR/framework/oplus-services.jar" "$SYS_DIR/framework/oplus-services.jar.aligned"
+  mv -f "$SYS_DIR/framework/oplus-services.jar.aligned" "$SYS_DIR/framework/oplus-services.jar"
+  chmod 0644 "$SYS_DIR/framework/oplus-services.jar"
   rm -f "$SYS_DIR/framework/oplus-services.jar.fsv_meta" \
         "$SYS_DIR/framework/oat/arm64/oplus-services."* \
         "$SYS_DIR/bin/surfaceflinger.fsv_meta" 2>/dev/null || true
+fi
+
+# 6.9a2 Patch /system_ext/framework/oplus-lbs-services.jar:
+#       QcomXtraThrottleController.initXtraThrottle/disableXtraThrottle calls com.qti.flp.ITestService.updateXtraThrottle
+#       which throws uncaught remote NPE on OplusLocationThread -> crashes system_server ~60s after boot on A11 vendor!
+LBS_JAR="$SYSEXT_DIR/framework/oplus-lbs-services.jar"
+if [ -f "$LBS_JAR" ]; then
+  echo "=== Patching /system_ext/framework/oplus-lbs-services.jar (QcomXtraThrottleController NPE fix) ==="
+  python3 - "$LBS_JAR" <<'PY'
+import hashlib, struct, sys, zipfile, zlib
+from pathlib import Path
+
+jar_path = Path(sys.argv[1])
+tmp_jar = jar_path.with_suffix(".jar.tmp")
+
+def patch_dex(dex_bytes: bytes):
+    buf = bytearray(dex_bytes)
+    str_ids_size, str_ids_off = struct.unpack_from("<II", buf, 56)
+    type_ids_size, type_ids_off = struct.unpack_from("<II", buf, 64)
+    method_ids_size, method_ids_off = struct.unpack_from("<II", buf, 88)
+    class_defs_size, class_defs_off = struct.unpack_from("<II", buf, 96)
+    def uleb(pos):
+        res, shift = 0, 0
+        while True:
+            b = buf[pos]; pos += 1
+            res |= (b & 0x7F) << shift
+            if not (b & 0x80): break
+            shift += 7
+        return res, pos
+    def get_str(idx):
+        soff = struct.unpack_from("<I", buf, str_ids_off + idx * 4)[0]
+        _, p = uleb(soff)
+        return bytes(buf[p:buf.find(b"\x00", p)]).decode("utf-8", "replace")
+    def get_type(idx): return get_str(struct.unpack_from("<I", buf, type_ids_off + idx * 4)[0])
+    def get_method_name(idx):
+        _, _, nm = struct.unpack_from("<HHI", buf, method_ids_off + idx * 8)
+        return get_str(nm)
+
+    patched = 0
+    for ci in range(class_defs_size):
+        c_idx, _, _, _, _, _, cdata_off, _ = struct.unpack_from("<IIIIIIII", buf, class_defs_off + ci * 32)
+        if not cdata_off: continue
+        cname = get_type(c_idx)
+        if cname != "Lcom/android/server/location/common/debugreport/QcomXtraThrottleController;":
+            continue
+        pos = cdata_off
+        sf_cnt, pos = uleb(pos); if_cnt, pos = uleb(pos); dm_cnt, pos = uleb(pos); vm_cnt, pos = uleb(pos)
+        for _ in range(sf_cnt + if_cnt): _, pos = uleb(pos); _, pos = uleb(pos)
+        for cnt in (dm_cnt, vm_cnt):
+            mid = 0
+            for _ in range(cnt):
+                diff, pos = uleb(pos); mid += diff
+                _, pos = uleb(pos); code_off, pos = uleb(pos)
+                if not code_off: continue
+                mname = get_method_name(mid)
+                if mname in ("initXtraThrottle", "disableXtraThrottle"):
+                    insns_size = struct.unpack_from("<I", buf, code_off + 12)[0]
+                    insns_off = code_off + 16
+                    assert insns_size >= 1
+                    # Keep tries_size untouched (every insns[1..] is 1-unit nop so try_item boundaries remain valid!)
+                    struct.pack_into("<H", buf, insns_off, 0x000e)
+                    for k in range(1, insns_size):
+                        struct.pack_into("<H", buf, insns_off + k * 2, 0x0000)
+                    print(f"  [PASS] Patched {cname}.{mname} -> return-void")
+                    patched += 1
+    if patched:
+        buf[12:32] = hashlib.sha1(buf[32:]).digest()
+        struct.pack_into("<I", buf, 8, zlib.adler32(buf[12:]) & 0xFFFFFFFF)
+    return bytes(buf), patched
+
+total = 0
+with zipfile.ZipFile(jar_path, "r") as zin, zipfile.ZipFile(tmp_jar, "w") as zout:
+    for info in zin.infolist():
+        raw = zin.read(info.filename)
+        if info.filename.endswith(".dex") and b"QcomXtraThrottleController" in raw:
+            raw, p = patch_dex(raw)
+            total += p
+        zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+        zi.compress_type = info.compress_type
+        zi.external_attr = info.external_attr
+        zout.writestr(zi, raw)
+
+if total >= 1:
+    tmp_jar.replace(jar_path)
+    jar_path.chmod(0o644)
+    print(f"  [PASS] Patched oplus-lbs-services.jar ({total} methods)")
+else:
+    tmp_jar.unlink(missing_ok=True)
+PY
+  zipalign -f 4 "$LBS_JAR" "${LBS_JAR}.aligned"
+  mv -f "${LBS_JAR}.aligned" "$LBS_JAR"
+  chmod 0644 "$LBS_JAR"
+  rm -f "$SYSEXT_DIR/framework/oplus-lbs-services.jar.fsv_meta" \
+        "$SYSEXT_DIR/framework/oat/arm64/oplus-lbs-services."* 2>/dev/null || true
 fi
 
 # 6.9b Patch OplusWifiResource.apk RRO (config_wifiChannelUtilizationOverrideEnabled=true)
@@ -1464,6 +1634,7 @@ patch_prop_file(
         "persist.sys.disable_rescue": "true",
         "persist.sys.oplus.anim_level": "1",
         "ro.control_privapp_permissions": "log",
+        "ro.mediaserver.64b.enable": "true",
     },
     strip_list=(),
 )
@@ -1839,7 +2010,10 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 /dev/ion                                       u:object_r:ion_device:s0
 /vendor/overlay(/.*)?                          u:object_r:vendor_overlay_file:s0
 /system_ext/bin/hw/pchm30-fingerprint-bridge   u:object_r:hal_fingerprint_default_exec:s0
+/system_ext/bin/pchm30-linker32\.sh            u:object_r:system_file:s0
 /system_ext/lib64/vendor\.pchm30\..*\.so       u:object_r:system_lib_file:s0
+/system_ext/lib(/.*)?                          u:object_r:system_lib_file:s0
+/product/lib(/.*)?                             u:object_r:system_lib_file:s0
 /system_ext/etc/vintf/manifest/pchm30-fingerprint-bridge\.xml u:object_r:system_file:s0
 /system_ext/etc/pchm30(/.*)?                   u:object_r:system_file:s0
 /system_ext/etc/pchm30/fstab\.qcom             u:object_r:vendor_configs_file:s0
