@@ -31,7 +31,7 @@ permissions:
 jobs:
   build-oos16:
     name: Build OxygenOS 16 EROFS + Boot for PCHM30
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
       - name: Free runner disk space for 8GB OTA + extraction
