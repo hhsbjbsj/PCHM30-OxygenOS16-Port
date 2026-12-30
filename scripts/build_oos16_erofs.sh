@@ -18,24 +18,29 @@ mkdir -p "$WORK/donor_imgs" "$WORK/extracted" "$WORK/merged"
 
 echo "===== 1. DOWNLOADING DONOR OXYGENOS 16 FULL OTA ====="
 echo "Donor URL: $DONOR_URL"
-RESOLVED_URL="$DONOR_URL"
-if echo "$DONOR_URL" | grep -q "downloadCheck"; then
-  LOC="$(curl -fsSI -H 'userid: oplus-ota|' -A 'okhttp/4.9.3' "$DONOR_URL" | awk 'BEGIN{IGNORECASE=1} /^location:/{sub(/^[^:]+:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}')"
-  if [ -n "$LOC" ]; then
-    RESOLVED_URL="$LOC"
-    echo "  Resolved CDN URL: ${RESOLVED_URL:0:120}..."
+if [ -n "${DONOR_LOCAL_ZIP:-}" ] && [ -f "$DONOR_LOCAL_ZIP" ]; then
+  echo "  Using cached local donor zip: $DONOR_LOCAL_ZIP ($(ls -lh "$DONOR_LOCAL_ZIP" | awk '{print $5}'))"
+  ln -sf "$DONOR_LOCAL_ZIP" "$WORK/donor.zip"
+else
+  RESOLVED_URL="$DONOR_URL"
+  if echo "$DONOR_URL" | grep -q "downloadCheck"; then
+    LOC="$(curl -fsSI -H 'userid: oplus-ota|' -A 'okhttp/4.9.3' "$DONOR_URL" | awk 'BEGIN{IGNORECASE=1} /^location:/{sub(/^[^:]+:[[:space:]]*/, ""); sub(/\r$/, ""); print; exit}')"
+    if [ -n "$LOC" ]; then
+      RESOLVED_URL="$LOC"
+      echo "  Resolved CDN URL: ${RESOLVED_URL:0:120}..."
+    fi
   fi
-fi
 
-aria2c -x 16 -s 16 -k 1M --file-allocation=none --console-log-level=warn \
-  --header="User-Agent: okhttp/4.9.3" \
-  -d "$WORK" -o donor.zip "$RESOLVED_URL" \
-  || curl -fSL --retry 3 -A "okhttp/4.9.3" -o "$WORK/donor.zip" "$RESOLVED_URL"
-ls -lh "$WORK/donor.zip"
+  aria2c -x 16 -s 16 -k 1M --file-allocation=none --console-log-level=warn \
+    --header="User-Agent: okhttp/4.9.3" \
+    -d "$WORK" -o donor.zip "$RESOLVED_URL" \
+    || curl -fSL --retry 3 -A "okhttp/4.9.3" -o "$WORK/donor.zip" "$RESOLVED_URL"
+fi
+ls -lhL "$WORK/donor.zip"
 
 echo "===== 2. EXTRACTING PAYLOAD.BIN (SYSTEM + OPLUS MY_* PARTITIONS) ====="
 unzip -o -j "$WORK/donor.zip" payload.bin -d "$WORK"
-rm -f "$WORK/donor.zip"
+[ -L "$WORK/donor.zip" ] && rm -f "$WORK/donor.zip" || rm -f "$WORK/donor.zip"
 ls -lh "$WORK/payload.bin"
 
 WANT_PARTS="system,system_ext,product,my_product,my_stock,my_heytap,my_region,my_carrier,my_engineering,my_bigball,my_manifest,my_company,my_preload"
@@ -179,16 +184,26 @@ for mdir in "$WORK/merged"/my_* "$PROD_DIR"; do
 done
 
 # Trim heavy optional Google preinstalls (user can install anytime via Play Store) & Google SetupWizard (prevents CN no-VPN OOBE stall!)
-# PRESERVE: PrebuiltGmsCore (GMS), Phonesky (Play Store), GoogleServicesFramework, LatinIMEGooglePrebuilt/Gboard,
-#           GoogleDialer, PrebuiltBugle/Messages, GoogleContacts, WebViewGoogle, TrichromeLibrary, Chrome (unless auto-trimmed)!
+# PRESERVE: GmsCore (GMS), Phonesky (Play Store), ConfigUpdater, LatinImeGoogle (Gboard),
+#           GoogleDialer, Messages, GoogleContacts, CalendarGoogle, GoogleFiles, WebViewGoogle64, TrichromeLibrary64, Chrome64!
+rm -rf "$WORK/merged/my_product/etc/aisubsystem" \
+       "$WORK/merged/my_product/non_overlay/priv-app/SetupWizard" \
+       "$WORK/merged/my_product/priv-app/HotwordEnrollment"* 2>/dev/null || true
+
 for gpat in "YouTube" "YouTubeMusic*" "Music2" "Maps" "Meet" "Videos" "Drive" "Docs" "Sheets" "Slides" \
-            "Gmail2" "Velvet" "Photos" "GoogleTTS" "SpeechServicesByGoogle" "TalkBack" "SwitchAccess" \
+            "Gmail2" "Velvet" "GoogleVelvet*" "Photos" "GoogleTTS" "SpeechServicesByGoogle" "TalkBack" "SwitchAccess" \
             "AndroidAutoStub*" "Wellbeing*" "DigitalWellbeing*" "AiCore*" "PrivateComputeServices*" \
+            "AndroidSystemIntelligence*" "CrossDeviceServicesStub*" "EuiccGoogle" "FamilyLinkParentalControls" \
+            "GPay*" "GoogleAssistantShell" "GoogleLens" "GoogleLocationHistory" "clouddpc" \
             "DeviceHealthServices" "Turbo" "SetupWizard*" "GoogleRestore*" "AndroidMigrate*" \
-            "GoogleOneTimeInitializer" "PartnerSetup*" "GoogleFeedback" "SafetyHub*" "PersonalSafety*" \
+            "GoogleOneTimeInitializer" "GooglePartnerSetup*" "PartnerSetup*" "PlayAutoInstallConfig*" \
+            "GoogleFeedback" "SafetyHub*" "PersonalSafety*" "SOSHelper" "SearchSelector" \
             "Bard*" "Gemini*" "GoogleOne*" "PlayGames*" "Books*" "Newsstand*" "Podcasts*"; do
   find "$PROD_DIR/app" "$PROD_DIR/priv-app" "$SYSEXT_DIR/app" "$SYSEXT_DIR/priv-app" \
-       "$SYS_DIR/app" "$SYS_DIR/priv-app" "$WORK/merged/my_bigball/app" "$WORK/merged/my_bigball/priv-app" \
+       "$SYS_DIR/app" "$SYS_DIR/priv-app" \
+       "$WORK/merged/my_product/app" "$WORK/merged/my_product/priv-app" \
+       "$WORK/merged/my_product/non_overlay/app" "$WORK/merged/my_product/non_overlay/priv-app" \
+       "$WORK/merged/my_bigball/app" "$WORK/merged/my_bigball/priv-app" \
        -maxdepth 2 -type d -iname "$gpat" -print -exec rm -rf {} + 2>/dev/null || true
 done
 
@@ -392,8 +407,19 @@ if [ ! -f "$FCM5_DST" ]; then
   echo "  [PASS] Installed compatibility_matrix.5.xml (FCM 5 with 4.14.117 kernel support)"
 else
   if ! grep -Fq '<kernel version="4.14.117" level="5"/>' "$FCM5_DST"; then
-    sed -i '0,/<compatibility-matrix[^>]*level="5"[^>]*>/{s|(<compatibility-matrix[^>]*level="5"[^>]*>)|\1\n    <kernel version="4.14.117" level="5"/>|}' "$FCM5_DST" || \
-    python3 -c 'import pathlib,re,sys; p=pathlib.Path(sys.argv[1]); s=p.read_text(); s=re.sub(r"(<compatibility-matrix[^>]*level=\"5\"[^>]*>)", r"\1\n    <kernel version=\"4.14.117\" level=\"5\"/>", s, count=1); p.write_text(s)' "$FCM5_DST"
+    python3 - "$FCM5_DST" <<'PY_FCM5'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+s, n = re.subn(
+    r'(<compatibility-matrix[^>]*level="5"[^>]*>)',
+    r'\1\n    <kernel version="4.14.117" level="5"/>',
+    s,
+    count=1,
+)
+assert n == 1, f"Failed to inject kernel 4.14.117 into {p}"
+p.write_text(s, encoding="utf-8")
+PY_FCM5
   fi
   echo "  [PASS] Donor compatibility_matrix.5.xml verified with 4.14.117 kernel entry"
 fi
@@ -738,6 +764,7 @@ fi
 # Fixes WifiChannelUtilization.refreshChannelStatsAndChannelUtilization NPE on Android 11 Wi-Fi HAL!
 echo "=== Patching OplusWifiResource.apk (config_wifiChannelUtilizationOverrideEnabled -> true) ==="
 WIFI_RRO="$SYSEXT_DIR/overlay/OplusWifiResource.apk"
+[ -f "$WIFI_RRO" ] || WIFI_RRO="$SYSEXT_DIR/overlay/OplusWifiResourceEx.apk"
 if [ -f "$WIFI_RRO" ]; then
   python3 - "$WIFI_RRO" <<'PY'
 import struct, sys, zipfile
