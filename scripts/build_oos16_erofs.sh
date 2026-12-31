@@ -183,11 +183,14 @@ for mdir in "$WORK/merged"/my_* "$PROD_DIR"; do
     -print -delete 2>/dev/null || true
 done
 
-# Trim heavy optional Google preinstalls (user can install anytime via Play Store) & Google SetupWizard (prevents CN no-VPN OOBE stall!)
+# Trim heavy optional Google preinstalls (user can install anytime via Play Store), Google SetupWizard & OplusBootReg
+# (OplusBootReg in EX01/US expects Google SetupWizard after Wi-Fi setup; removing both + auto-provisioning in
+# pchm30-firstboot-oobe.sh boots clean-wiped devices straight into OxygenOS 16 Launcher desktop with full Quick Settings!)
 # PRESERVE: GmsCore (GMS), Phonesky (Play Store), ConfigUpdater, LatinImeGoogle (Gboard),
 #           GoogleDialer, Messages, GoogleContacts, CalendarGoogle, GoogleFiles, WebViewGoogle64, TrichromeLibrary64, Chrome64!
 rm -rf "$WORK/merged/my_product/etc/aisubsystem" \
        "$WORK/merged/my_product/non_overlay/priv-app/SetupWizard" \
+       "$WORK/merged/my_stock/priv-app/OplusBootReg" \
        "$WORK/merged/my_product/priv-app/HotwordEnrollment"* 2>/dev/null || true
 
 for gpat in "YouTube" "YouTubeMusic*" "Music2" "Maps" "Meet" "Videos" "Drive" "Docs" "Sheets" "Slides" \
@@ -642,6 +645,39 @@ EOF_L32_RC
   chmod 0644 "$SYSEXT_DIR/etc/init/pchm30-linker32.rc"
   echo "  [PASS] Installed standalone 32-bit vendor HAL linker & pchm30-linker32.rc"
 fi
+
+# 6.6c First-boot auto-provisioning (sets device_provisioned=1 & user_setup_complete=1 once on clean wipe)
+mkdir -p "$SYSEXT_DIR/bin" "$SYSEXT_DIR/etc/init"
+cat > "$SYSEXT_DIR/bin/pchm30-firstboot-oobe.sh" <<'EOF_OOBE_SH'
+#!/system/bin/sh
+i=0
+while [ "$i" -lt 20 ]; do
+    cur="$(/system/bin/settings get global device_provisioned 2>/dev/null)"
+    if [ "$cur" = "1" ]; then
+        exit 0
+    elif [ "$cur" = "0" ] || [ "$cur" = "null" ]; then
+        /system/bin/settings put global device_provisioned 1
+        /system/bin/settings put secure user_setup_complete 1
+        /system/bin/settings put secure tv_user_setup_complete 1
+        /system/bin/settings put global oplus_bootreg_done 1
+        /system/bin/setprop persist.sys.timezone Asia/Shanghai
+        exit 0
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+exit 0
+EOF_OOBE_SH
+chmod 0755 "$SYSEXT_DIR/bin/pchm30-firstboot-oobe.sh"
+cat > "$SYSEXT_DIR/etc/init/pchm30-firstboot-oobe.rc" <<'EOF_OOBE_RC'
+on property:sys.user.0.ce_available=true
+    exec_background - root root -- /system/bin/sh /system_ext/bin/pchm30-firstboot-oobe.sh
+
+on property:sys.boot_completed=1
+    exec_background - root root -- /system/bin/sh /system_ext/bin/pchm30-firstboot-oobe.sh
+EOF_OOBE_RC
+chmod 0644 "$SYSEXT_DIR/etc/init/pchm30-firstboot-oobe.rc"
+echo "  [PASS] Installed first-boot auto-provisioning script (pchm30-firstboot-oobe.rc)"
 
 # 6.7 PCHM30 init scripts, rear fingerprint bridge, QCRIL audio bridge, and audio XMLs
 cp -f "$ASSETS_DIR/init_sys/"*.rc "$SYS_DIR/etc/init/"
@@ -1622,7 +1658,8 @@ patch_prop_file(
         "ro.rom.version": donor_oplusrom,
         "ro.vendor.oplus.regionmark": donor_regionmark,
         "ro.oplus.pipeline.region": donor_pipeline,
-        "ro.setupwizard.mode": "OPTIONAL",
+        "ro.setupwizard.mode": "DISABLED",
+        "ro.product.locale": "zh-CN",
         "ro.debuggable": "1",
         "ro.secure": "0",
         "ro.adb.secure": "0",
@@ -1819,7 +1856,8 @@ prod_identity = {
     "ro.rom.version": donor_oplusrom,
     "ro.vendor.oplus.regionmark": donor_regionmark,
     "ro.oplus.pipeline.region": donor_pipeline,
-    "ro.setupwizard.mode": "OPTIONAL",
+    "ro.setupwizard.mode": "DISABLED",
+    "ro.product.locale": "zh-CN",
 }
 
 forbidden = ("ro.vendor.api_level", "ro.product.first_api_level", "ro.vendor.gpu.available_frequencies", "ro.vendor.dynamic.single.sim")
@@ -2011,6 +2049,7 @@ cat >> "$FC_MERGED" <<'EOF_FC'
 /vendor/overlay(/.*)?                          u:object_r:vendor_overlay_file:s0
 /system_ext/bin/hw/pchm30-fingerprint-bridge   u:object_r:hal_fingerprint_default_exec:s0
 /system_ext/bin/pchm30-linker32\.sh            u:object_r:system_file:s0
+/system_ext/bin/pchm30-firstboot-oobe\.sh      u:object_r:system_file:s0
 /system_ext/lib64/vendor\.pchm30\..*\.so       u:object_r:system_lib_file:s0
 /system_ext/lib(/.*)?                          u:object_r:system_lib_file:s0
 /product/lib(/.*)?                             u:object_r:system_lib_file:s0
